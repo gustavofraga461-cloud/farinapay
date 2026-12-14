@@ -234,12 +234,63 @@ private fun ColumnScope.EntryList(list: List<Entry>, empty: String, onPay: ((Ent
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(e.title, color = Color.White, fontWeight = FontWeight.SemiBold)
                     val late = e.pending && parseDate(e.due)?.isBefore(LocalDate.now()) == true
-                    val status = when { e.type == "income" -> "Receita"; e.type == "expense" -> "Despesa"; e.paid -> "Paga"; late -> "Atrasada"; else -> "Pendente" }
-                    Text(if (e.due.isBlank()) status else "$status, ${if (e.type == "bill") "vence " else ""}${e.due}", color = if (late) Red else Muted, fontSize = 12.sp)
+                    val status = when {
+                        e.type == "income" -> "Receita"
+                        e.type == "expense" -> "Despesa"
+                        e.paid -> "Paga"
+                        late -> "Atrasada"
+                        else -> "Pendente"
+                    }
+                    if (e.type == "bill" && e.paid) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF173D30))
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF55D69A),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                " CONTA PAGA",
+                                color = Color(0xFF75E0AC),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (e.due.isBlank()) status else "$status, ${if (e.type == "bill") "vence " else ""}${e.due}",
+                            color = if (late) Red else Muted,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(money.format(e.amount), color = if (e.type == "income") Green else Red, fontWeight = FontWeight.Bold)
-                    if (e.pending && onPay != null) TextButton({ onPay(e) }) { Text("Pagar") }
+                    Text(
+                        money.format(e.amount),
+                        color = if (e.type == "income") Green else if (e.paid && e.type == "bill") Color(0xFF75E0AC) else Red,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (e.pending && onPay != null) {
+                        Button(
+                            onClick = { onPay(e) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Red,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(top = 5.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("PAGAR", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
                 if (onDelete != null) IconButton({ onDelete(e) }) { Icon(Icons.Default.Delete, "Excluir", tint = Muted) }
             }
