@@ -61,6 +61,18 @@ fun parseMoney(s: String): Double? {
 data class Entry(val id: String = UUID.randomUUID().toString(), val title: String = "", val amount: Double = 0.0,
     val type: String = "expense", val due: String = "", val paid: Boolean = false, val createdBy: String = "Membro",
     val created: Long = 0L, val group: String = "")
+
+data class MonthlyClosure(
+    val period: String = "",
+    val income: Double = 0.0,
+    val expenses: Double = 0.0,
+    val pending: Double = 0.0,
+    val incomeCount: Int = 0,
+    val expenseCount: Int = 0,
+    val pendingCount: Int = 0,
+    val closedAt: Long = 0L
+)
+
 private val LocalEdit = staticCompositionLocalOf<(Entry) -> Unit> { {} }
 
 val Entry.signed get() = when { type == "income" -> amount; type == "bill" && !paid -> 0.0; else -> -amount }
@@ -87,8 +99,73 @@ fun FarinaPay() {
             Gson().fromJson<List<Entry>>(prefs.getString("entries", "[]"), object : TypeToken<List<Entry>>() {}.type)
         }.getOrNull() ?: emptyList())
     }
-    fun save(list: List<Entry>) { entries = list; prefs.edit().putString("entries", Gson().toJson(list)).apply() }
-    fun pay(e: Entry) = save(entries.map { if (it.id == e.id) it.copy(paid = true, created = System.currentTimeMillis()) else it })
+    fun save(list: List<Entry>) {
+        entries = list
+        prefs.edit().putString("entries", Gson().toJson(list)).apply()
+    }
+
+    var closures by remember {
+        mutableStateOf(runCatching {
+            Gson().fromJson<List<MonthlyClosure>>(
+                prefs.getString("monthly_closures", "[]"),
+                object : TypeToken<List<MonthlyClosure>>() {}.type
+            )
+        }.getOrNull() ?: emptyList())
+    }
+
+    val defaultCycleStart = remember {
+        java.time.YearMonth.now().atDay(1)
+            .atStartOfDay(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+    }
+    var cycleStart by remember {
+        mutableStateOf(prefs.getLong("cycle_start", defaultCycleStart))
+    }
+
+    fun closeCurrentCycle() {
+        val now = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+
+        val current = entries.filter { e ->
+            e.created >= cycleStart ||
+                (e.created == 0L && e.date?.atStartOfDay(zone)
+                    ?.toInstant()?.toEpochMilli()?.let { it >= cycleStart } == true)
+        }
+
+        val incomes = current.filter { it.type == "income" }
+        val expenses = current.filter {
+            it.type == "expense" || (it.type == "bill" && it.paid)
+        }
+        val pending = entries.filter { it.pending }
+
+        val start = java.time.Instant.ofEpochMilli(cycleStart)
+            .atZone(zone).toLocalDate()
+        val end = java.time.Instant.ofEpochMilli(now)
+            .atZone(zone).toLocalDate()
+
+        val snapshot = MonthlyClosure(
+            period = "${start.format(dateFmt)} até ${end.format(dateFmt)}",
+            income = incomes.sumOf { it.amount },
+            expenses = expenses.sumOf { it.amount },
+            pending = pending.sumOf { it.amount },
+            incomeCount = incomes.size,
+            expenseCount = expenses.size,
+            pendingCount = pending.size,
+            closedAt = now
+        )
+
+        closures = closures + snapshot
+        prefs.edit()
+            .putString("monthly_closures", Gson().toJson(closures))
+            .putLong("cycle_start", now)
+            .apply()
+
+        cycleStart = now
+    }
+
+    fun pay(e: Entry) = save(entries.map {
+        if (it.id == e.id) it.copy(paid = true, created = System.currentTimeMillis()) else it
+    })
 
     var tab by rememberSaveable { mutableStateOf("Início") }
     var adding by rememberSaveable { mutableStateOf<String?>(null) }
@@ -105,7 +182,8 @@ fun FarinaPay() {
     Scaffold(containerColor = Bg, bottomBar = {
         NavigationBar(containerColor = Panel) {
             listOf("Início" to Icons.Default.Home, "Transações" to Icons.Default.SwapVert,
-                "Parcelas" to Icons.Default.CreditCard, "IA" to Icons.Default.SmartToy).forEach { (name, icon) ->
+                "Parcelas" to Icons.Default.CreditCard, "Histórico" to Icons.Default.History,
+                "IA" to Icons.Default.SmartToy).forEach { (name, icon) ->
                 NavigationBarItem(selected = tab == name, onClick = { tab = name }, icon = { Icon(icon, null) },
                     label = { Text(name) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = Red,
                         selectedTextColor = Red, indicatorColor = Red.copy(alpha = .15f),
@@ -122,10 +200,13 @@ fun FarinaPay() {
                 Text(if (tab == "IA") "Pay IA" else "Pay", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Normal, color = Red)
             }
             when (tab) {
-                "Início" -> Home(entries, { adding = it }, { tab = "Contas" }, ::pay)
+                "Início" -> Home(entries, { adding = it }, { tab = "Contas" }, ::pay, cycleStart) {
+                    tab = "Histórico"
+                }
                 "Contas" -> Bills(entries, { adding = "bill" }, ::pay)
                 "Transações" -> Statement(entries)
                 "Parcelas" -> Installments(entries, { adding = "bill" }, ::pay)
+                "Histórico" -> MonthlyClosures(entries, closures, ::closeCurrentCycle)
                 else -> Chat(entries)
             }
         }
@@ -145,7 +226,14 @@ fun FarinaPay() {
 }
 
 @Composable
-private fun ColumnScope.Home(entries: List<Entry>, add: (String) -> Unit, bills: () -> Unit, pay: (Entry) -> Unit) {
+private fun ColumnScope.Home(
+    entries: List<Entry>,
+    add: (String) -> Unit,
+    bills: () -> Unit,
+    pay: (Entry) -> Unit,
+    cycleStart: Long,
+    openHistory: () -> Unit
+) {
     var hidden by rememberSaveable { mutableStateOf(false) }
     val pending = entries.filter { it.pending }.sortedBy { parseDate(it.due) ?: LocalDate.MAX }
     val balance = entries.sumOf { it.signed }
@@ -175,11 +263,27 @@ private fun ColumnScope.Home(entries: List<Entry>, add: (String) -> Unit, bills:
         Tile("Contas\na pagar", Icons.Default.CalendarMonth, Purple, bills)
     }
     val now = java.time.YearMonth.now()
-    val inMonth = entries.filter { !it.pending && it.date?.let { d -> java.time.YearMonth.from(d) } == now }
+    val zone = java.time.ZoneId.systemDefault()
+    val inMonth = entries.filter { e ->
+        !e.pending && (
+            e.created >= cycleStart ||
+            (e.created == 0L && e.date?.atStartOfDay(zone)
+                ?.toInstant()?.toEpochMilli()?.let { it >= cycleStart } == true)
+        )
+    }
     val got = inMonth.filter { it.type == "income" }.sumOf { it.amount }
     val out = inMonth.filter { it.type != "income" }.sumOf { it.amount }
     val late = pending.count { parseDate(it.due)?.isBefore(LocalDate.now()) == true }
     if (!hidden) Text("Mês: receitas ${money.format(got)} · despesas ${money.format(out)}\nResultado ${money.format(got - out)} · atrasadas: $late", color = Muted, fontSize = 13.sp)
+    OutlinedButton(
+        onClick = openHistory,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+    ) {
+        Icon(Icons.Default.History, null)
+        Spacer(Modifier.width(8.dp))
+        Text("Fechamento e histórico mensal")
+    }
+
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Contas pendentes (${pending.size})", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         TextButton(bills) { Text("Ver todas") }
@@ -407,5 +511,115 @@ private fun ColumnScope.Installments(entries: List<Entry>, add: () -> Unit, pay:
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun ColumnScope.MonthlyClosures(
+    entries: List<Entry>,
+    closures: List<MonthlyClosure>,
+    onClose: () -> Unit
+) {
+    var confirm by remember { mutableStateOf(false) }
+
+    Text("Fechamento mensal", color = Color.White,
+        fontSize = 22.sp, fontWeight = FontWeight.Bold)
+    Text("Acompanhe e arquive seus ciclos financeiros.", color = Muted)
+
+    val pending = entries.filter { it.pending }
+
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp)
+            .clip(RoundedCornerShape(16.dp)).background(Panel).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Contas pendentes", color = Muted)
+        Text(
+            "${pending.size} contas · ${money.format(pending.sumOf { it.amount })}",
+            color = Color.White, fontWeight = FontWeight.Bold
+        )
+        Text(
+            "As contas pendentes continuarão disponíveis após o fechamento.",
+            color = Muted, fontSize = 12.sp
+        )
+    }
+
+    Button(
+        onClick = { confirm = true },
+        modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = Green)
+    ) {
+        Icon(Icons.Default.Archive, null)
+        Spacer(Modifier.width(8.dp))
+        Text("FINALIZAR CICLO")
+    }
+
+    Text("Histórico de fechamentos", color = Color.White,
+        fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
+
+    LazyColumn(
+        Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (closures.isEmpty()) {
+            item { Text("Nenhum fechamento realizado.", color = Muted) }
+        }
+
+        items(closures.sortedByDescending { it.closedAt }) { item ->
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(Panel).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(item.period, color = Color.White, fontWeight = FontWeight.Bold)
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Receitas (${item.incomeCount})", color = Muted)
+                    Text(money.format(item.income), color = Green)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Despesas (${item.expenseCount})", color = Muted)
+                    Text(money.format(item.expenses), color = Red)
+                }
+                Divider(color = Muted.copy(alpha = .25f))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Resultado", color = Color.White, fontWeight = FontWeight.Bold)
+                    val result = item.income - item.expenses
+                    Text(
+                        money.format(result),
+                        color = if (result >= 0) Green else Red,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    "Pendentes: ${item.pendingCount} · ${money.format(item.pending)}",
+                    color = Muted, fontSize = 12.sp
+                )
+            }
+        }
+    }
+
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Finalizar ciclo financeiro?") },
+            text = {
+                Text(
+                    "O resumo será arquivado e um novo ciclo começará. " +
+                    "Receitas, despesas, parcelas e contas não serão apagadas. " +
+                    "O saldo geral continuará preservado."
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    onClose()
+                    confirm = false
+                }) { Text("Confirmar fechamento") }
+            },
+            dismissButton = {
+                TextButton({ confirm = false }) { Text("Cancelar") }
+            }
+        )
     }
 }
