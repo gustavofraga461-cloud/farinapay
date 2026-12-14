@@ -166,7 +166,7 @@ fun FarinaPay() {
 
 @Composable
 fun androidx.compose.foundation.layout.RowScope.ActionTile(label: String, color: Color, onClick: () -> Unit) {
-    Card(Modifier.weight(1f).height(76.dp), onClick = onClick, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp)) {
+    Card(onClick = onClick, modifier = Modifier.weight(1f).height(76.dp), colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(16.dp)) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(label, color = color, fontWeight = FontWeight.Bold) }
     }
 }
