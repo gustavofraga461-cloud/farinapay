@@ -33,7 +33,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compilar APK
+      - name: Compilar Farina Pay
         run: gradle --no-daemon assembleDebug
 
       - name: Salvar APK
