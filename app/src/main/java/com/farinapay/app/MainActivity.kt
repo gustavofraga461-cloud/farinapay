@@ -267,41 +267,142 @@ private fun ColumnScope.EntryList(list: List<Entry>, empty: String, onPay: ((Ent
     }
 }
 
+
+private fun financeAnswer(raw: String, entries: List<Entry>): String {
+    val q = raw.lowercase(Locale("pt", "BR")).trim()
+    val today = LocalDate.now()
+    val pending = entries.filter { it.pending }
+    val incomes = entries.filter { it.type == "income" }
+    val expenses = entries.filter { it.type == "expense" || (it.type == "bill" && it.paid) }
+    val amountMatch = Regex("""(?:r\$\s*)?(\d+(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(mil|k)?""")
+        .find(q)
+    val askedAmount = amountMatch?.let {
+        val base = parseMoney(it.groupValues[1])
+        if (base == null) null else base * if (it.groupValues[2].isNotBlank()) 1000.0 else 1.0
+    }
+
+    fun listLines(list: List<Entry>): String = list.joinToString("\n") {
+        "• ${it.title}: ${money.format(it.amount)}" +
+            if (it.due.isNotBlank()) " — ${it.due}" else ""
+    }
+
+    if (listOf("de quem", "quem pagou", "quem me pagou", "quem recebi", "origem", "recebi de").any { it in q }) {
+        val matches = incomes.filter { askedAmount == null || kotlin.math.abs(it.amount - askedAmount) < 0.01 }
+        return if (matches.isEmpty()) {
+            if (incomes.isEmpty()) "Ainda não há entradas cadastradas. Quando você registrar um recebimento, vou conseguir mostrar de quem veio."
+            else "Não encontrei uma entrada${askedAmount?.let { " de ${money.format(it)}" } ?: ""}. Entradas registradas:\n${listLines(incomes)}"
+        } else "Encontrei estas entradas${askedAmount?.let { " no valor de ${money.format(it)}" } ?: ""}:\n${listLines(matches)}"
+    }
+
+    if (listOf("saldo", "quanto tenho", "quanto sobrou", "disponível").any { it in q }) {
+        val balance = entries.sumOf { it.signed }
+        return "Seu saldo registrado é ${money.format(balance)}.\n\nEntradas: ${money.format(incomes.sumOf { it.amount })}\nDespesas lançadas: ${money.format(expenses.sumOf { it.amount })}\nContas ainda em aberto: ${money.format(pending.sumOf { it.amount })}"
+    }
+
+    if (listOf("atras", "vencida", "vencido").any { it in q }) {
+        val late = pending.filter { parseDate(it.due)?.isBefore(today) == true }
+        return if (late.isEmpty()) "Boa notícia: não encontrei contas atrasadas nos lançamentos." else
+            "Você tem ${late.size} conta(s) atrasada(s), totalizando ${money.format(late.sumOf { it.amount })}:\n${listLines(late)}"
+    }
+
+    if (listOf("semana", "próxim", "proxim", "7 dias").any { it in q }) {
+        val upcoming = pending.filter { e -> parseDate(e.due)?.let { !it.isBefore(today) && !it.isAfter(today.plusDays(7)) } == true }
+        return if (upcoming.isEmpty()) "Nenhuma conta vence nos próximos 7 dias." else
+            "Nos próximos 7 dias você tem ${upcoming.size} conta(s), somando ${money.format(upcoming.sumOf { it.amount })}:\n${listLines(upcoming)}"
+    }
+
+    if (listOf("parcel", "prestaç", "prestac").any { it in q }) {
+        val parts = pending.filter { Regex("""\(\d+/\d+\)|parcela""").containsMatchIn(it.title.lowercase()) }
+        return if (parts.isEmpty()) "Não encontrei parcelas pendentes cadastradas." else
+            "Você tem ${parts.size} parcela(s) em aberto. Total restante: ${money.format(parts.sumOf { it.amount })}:\n${listLines(parts)}"
+    }
+
+    if (listOf("resumo", "visão geral", "visao geral", "relatório", "relatorio").any { it in q }) {
+        return "Resumo das suas finanças:\n\nReceitas: ${money.format(incomes.sumOf { it.amount })}\nDespesas/pagamentos: ${money.format(expenses.sumOf { it.amount })}\nContas pendentes: ${money.format(pending.sumOf { it.amount })}\nSaldo registrado: ${money.format(entries.sumOf { it.signed })}\n\nContas em aberto: ${pending.size}"
+    }
+
+    if (listOf("maior gasto", "gastei mais", "maior despesa", "mais caro").any { it in q }) {
+        val biggest = expenses.maxByOrNull { it.amount }
+        return biggest?.let { "Seu maior lançamento de despesa é ${it.title}, no valor de ${money.format(it.amount)}." }
+            ?: "Ainda não há despesas registradas para comparar."
+    }
+
+    if (listOf("receita", "receb", "entrada", "ganhei").any { it in q }) {
+        return "Você registrou ${incomes.size} entrada(s), totalizando ${money.format(incomes.sumOf { it.amount })}:\n${listLines(incomes).ifBlank { "Nenhuma entrada cadastrada." }}"
+    }
+
+    if (listOf("gasto", "despesa", "pagamento", "paguei").any { it in q }) {
+        return "Despesas e pagamentos registrados: ${money.format(expenses.sumOf { it.amount })}.\n${listLines(expenses).ifBlank { "Nenhuma despesa cadastrada." }}"
+    }
+
+    if (listOf("conta", "pagar", "pendente", "falta").any { it in q }) {
+        return if (pending.isEmpty()) "Você não tem contas pendentes cadastradas." else
+            "Há ${pending.size} conta(s) pendente(s), totalizando ${money.format(pending.sumOf { it.amount })}:\n${listLines(pending)}"
+    }
+
+    if (askedAmount != null) {
+        val matches = entries.filter { kotlin.math.abs(it.amount - askedAmount) < 0.01 }
+        if (matches.isNotEmpty()) return "Encontrei lançamentos de ${money.format(askedAmount)}:\n${listLines(matches)}"
+    }
+
+    val terms = q.split(Regex("""\s+""")).filter {
+        it.length >= 3 && it !in setOf("qual", "quais", "como", "onde", "meu", "minha", "sobre", "para", "com", "tem", "uma", "por", "favor", "mostra", "mostrar")
+    }
+    val matches = entries.filter { e -> terms.any { term -> e.title.lowercase().contains(term) } }
+    if (matches.isNotEmpty()) return "Encontrei estes lançamentos relacionados:\n${listLines(matches)}"
+
+    return "Posso analisar seu saldo, receitas, despesas, contas pendentes, vencimentos, parcelas, maiores gastos e a origem dos recebimentos. Experimente perguntar: “De quem recebi R$ 5.000?” ou “Quais contas vencem esta semana?”"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.Chat(entries: List<Entry>) {
     var question by rememberSaveable { mutableStateOf("") }
-    var messages by remember { mutableStateOf(listOf(false to "Olá! Como posso ajudar nas suas finanças hoje?")) }
+    var messages by remember {
+        mutableStateOf(listOf(false to "Olá! Sou a Farina IA. Analiso os lançamentos salvos neste aparelho e posso explicar seus números, localizar pagamentos e fazer cálculos."))
+    }
     fun ask(text: String) {
         if (text.isBlank()) return
-        val q = text.lowercase()
-        val pending = entries.filter { it.pending }
-        val today = LocalDate.now()
-        val reply = when {
-            "saldo" in q -> "Seu saldo atual é ${money.format(entries.sumOf { it.signed })}."
-            "semana" in q -> pending.filter { e -> parseDate(e.due)?.let { !it.isAfter(today.plusDays(7)) } == true }
-                .joinToString("\n") { "${it.title}: ${money.format(it.amount)} (${it.due})" }.ifEmpty { "Nenhuma conta atrasada ou vencendo nos próximos 7 dias." }
-            "parcela" in q -> "Falta pagar ${money.format(pending.filter { Regex("\\(\\d+/\\d+\\)|parcela").containsMatchIn(it.title.lowercase()) }.sumOf { it.amount })} em parcelas."
-            "resumo" in q -> "Total registrado\nReceitas: ${money.format(entries.filter { it.type == "income" }.sumOf { it.amount })}\nPagamentos: ${money.format(-entries.sumOf { minOf(it.signed, 0.0) })}\nA pagar: ${money.format(pending.sumOf { it.amount })}"
-            else -> "Ainda respondo só sobre saldo, contas da semana, parcelas e resumo."
-        }
-        messages = messages + (true to text) + (false to reply)
+        val reply = financeAnswer(text, entries)
+        messages = messages + (true to text.trim()) + (false to reply)
         question = ""
     }
-    LazyColumn(Modifier.weight(1f), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp)) {
+        Surface(shape = CircleShape, color = Red.copy(alpha = .14f)) {
+            Icon(Icons.Default.SmartToy, null, tint = Red, modifier = Modifier.padding(10.dp).size(22.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text("Farina IA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text("Análise financeira local • sem enviar seus dados", color = Green, fontSize = 11.sp)
+        }
+    }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(messages.reversed()) { (mine, text) ->
             Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-                Text(text, color = Color.White, modifier = Modifier.widthIn(max = 290.dp).clip(RoundedCornerShape(16.dp)).background(if (mine) Red else Panel).padding(12.dp))
+                Text(text, color = Color.White, fontSize = 14.sp,
+                    modifier = Modifier.widthIn(max = 310.dp).clip(RoundedCornerShape(18.dp))
+                        .background(if (mine) Red else Panel).border(1.dp, if (mine) Red else BorderSoft, RoundedCornerShape(18.dp)).padding(14.dp))
             }
         }
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("Qual meu saldo?", "Contas da semana", "Falta das parcelas", "Resumo").forEach { SuggestionChip({ ask(it) }, { Text(it) }) }
+    Text("PERGUNTAS RÁPIDAS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+        modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        listOf("De quem recebi R$ 5.000?", "Quais contas vencem esta semana?", "Qual meu maior gasto?", "Quanto tenho de saldo?", "Mostre minhas parcelas").forEach {
+            SuggestionChip(onClick = { ask(it) }, label = { Text(it, fontSize = 11.sp) },
+                colors = SuggestionChipDefaults.suggestionChipColors(labelColor = Color.White, containerColor = Panel))
+        }
     }
     Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(question, { question = it }, Modifier.weight(1f), placeholder = { Text("Digite sua pergunta") })
+        OutlinedTextField(value = question, onValueChange = { question = it }, modifier = Modifier.weight(1f),
+            placeholder = { Text("Pergunte sobre suas finanças") }, shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Red, unfocusedBorderColor = BorderSoft))
         Spacer(Modifier.width(8.dp))
-        FilledIconButton({ ask(question) }) { Icon(Icons.Default.Send, "Enviar") }
+        FilledIconButton(onClick = { ask(question) }, enabled = question.isNotBlank(),
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Red)) {
+            Icon(Icons.Default.Send, "Enviar")
+        }
     }
 }
 
@@ -351,12 +452,21 @@ private fun AddDialog(kind: String, close: () -> Unit, save: (List<Entry>) -> Un
                 Text("VENCIMENTO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(value = due, onValueChange = {}, readOnly = true,
-                    modifier = Modifier.fillMaxWidth().clickable { showCalendar = true },
-                    placeholder = { Text("Escolher data no calendário") },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Nenhuma data selecionada") },
                     leadingIcon = { Icon(Icons.Default.CalendarMonth, null, tint = Purple) },
-                    trailingIcon = { Icon(Icons.Default.ArrowDropDown, null, tint = Muted) },
+                    trailingIcon = { Icon(Icons.Default.CalendarMonth, null, tint = Purple) },
                     singleLine = true, shape = RoundedCornerShape(15.dp),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Red, unfocusedBorderColor = BorderSoft))
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Red, unfocusedBorderColor = BorderSoft,
+                        disabledTextColor = Color.White))
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { showCalendar = true }, modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Red.copy(alpha = .65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Red)) {
+                    Icon(Icons.Default.CalendarMonth, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (due.isBlank()) "ABRIR CALENDÁRIO" else "ALTERAR DATA")
+                }
                 Spacer(Modifier.height(14.dp))
                 Text("QUANTIDADE DE PARCELAS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                 Spacer(Modifier.height(6.dp))
@@ -411,13 +521,21 @@ private fun AddDialog(kind: String, close: () -> Unit, save: (List<Entry>) -> Un
                 }) { Text("Confirmar", color = Red) }
             },
             dismissButton = { TextButton(onClick = { showCalendar = false }) { Text("Cancelar") } },
-            colors = DatePickerDefaults.colors(containerColor = PanelRaised)) {
+            colors = DatePickerDefaults.colors(containerColor = Color(0xFF17171C))) {
             DatePicker(state = dateState, showModeToggle = false,
-                colors = DatePickerDefaults.colors(containerColor = PanelRaised,
+                title = { Text("Selecione o vencimento", color = Color.White, fontWeight = FontWeight.Bold) },
+                headline = { Text(dateState.selectedDateMillis?.let {
+                    Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().format(dateFmt)
+                } ?: "Escolha uma data", color = Color.White) },
+                colors = DatePickerDefaults.colors(containerColor = Color(0xFF17171C),
                     titleContentColor = Color.White, headlineContentColor = Color.White,
-                    weekdayContentColor = Muted, dayContentColor = Color.White,
-                    selectedDayContainerColor = Red, selectedDayContentColor = Color.White,
-                    todayContentColor = Red, todayDateBorderColor = Red))
+                    weekdayContentColor = Muted, subheadContentColor = Muted,
+                    dayContentColor = Color.White, yearContentColor = Color.White,
+                    currentYearContentColor = Red, selectedYearContainerColor = Red,
+                    selectedYearContentColor = Color.White, selectedDayContainerColor = Red,
+                    selectedDayContentColor = Color.White, todayContentColor = Red,
+                    todayDateBorderColor = Red, navigationContentColor = Red,
+                    disabledDayContentColor = Muted.copy(alpha = .35f)))
         }
     }
 }
